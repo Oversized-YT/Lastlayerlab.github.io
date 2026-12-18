@@ -1071,6 +1071,7 @@ html.has-art .case.state-hesitated{background-color:color-mix(in srgb,var(--tint
   background:var(--sunken,#0e131c);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 9px;min-width:0;width:100%;
 }
 #artCredit a{color:inherit}
+.art-sync-line{color:var(--text-soft,var(--muted))}
 
 html[data-theme="fubuki"]{
   color-scheme:light;
@@ -4252,13 +4253,14 @@ async function gistPull() {
   if (!res.ok) throw new Error(humanizeGistError(res.status));
   const gist = await res.json();
   const files = gist.files || {};
+  if (typeof artNoteGistFiles === 'function') artNoteGistFiles(files);
 
   let targetName = gistConfig.filename || 'last-layer-lab.json';
   let fileObj = files[targetName];
   let note = '';
 
   if (!fileObj) {
-    const jsonKey = Object.keys(files).find(k => k.toLowerCase().endsWith('.json'));
+    const jsonKey = Object.keys(files).find(k => k.toLowerCase().endsWith('.json') && !k.includes('pictures'));
     if (jsonKey) {
       fileObj = files[jsonKey];
       targetName = jsonKey;
@@ -7251,7 +7253,9 @@ async function artLoadCfg(theme) {
 }
 async function artSaveCfg() {
   if (!art.cfg || !art.theme) return;
+  art.cfg.u = Date.now();
   try { await artPut('cfg:' + art.theme, art.cfg); } catch (_) {}
+  artSyncSoon();
 }
 
 // ---------- colour helpers ----------
@@ -7789,7 +7793,7 @@ async function artAddFiles(files) {
       const pic = {
         id, theme, preset: m ? m.key : null, hash, buf: enc.buf, type: enc.type, w: enc.w, h: enc.h,
         palette: m ? null : extractPalette(img), focus: m ? null : { x: 0.5, y: enc.h > enc.w ? 0.25 : 0.4 },
-        credit: '', link: '', added: Date.now()
+        credit: '', link: '', added: Date.now(), u: Date.now()
       };
       URL.revokeObjectURL(url);
       await artPut('pic:' + id, pic);
@@ -7802,9 +7806,11 @@ async function artAddFiles(files) {
     }
   }
   for (const [th, cfg] of Object.entries(cfgs)) {
+    cfg.u = Date.now();
     try { await artPut('cfg:' + th, cfg); } catch (_) {}
   }
   applyArtLayout();
+  if (Object.keys(counts).length) artSyncSoon();
   const parts = Object.entries(counts).map(([th, n]) => `${n} to ${THEMES[th].name}`);
   let msg = parts.length ? `Added ${parts.join(' and ')}.` : '';
   const elsewhere = Object.keys(counts).filter(th => th !== currentTheme);
@@ -7816,6 +7822,7 @@ async function artAddFiles(files) {
 
 async function artRemovePic(id) {
   try { await artDel('pic:' + id); } catch (_) {}
+  await artTombstone([id]);
   art.pics.delete(id);
   const u = art.urls.get(id);
   if (u) { URL.revokeObjectURL(u); art.urls.delete(id); }
@@ -7856,7 +7863,7 @@ function openThemePanel(sub) {
   const have = [...art.pics.values()].filter(p => p.preset).length;
   const intro = n
     ? `<div class="small">Tap a spot to change its picture or framing, or a picture to add the artist's name.${known && have < known ? ` ${have} of the ${known} pictures this theme was set up for are here.` : ''}</div>`
-    : `<div class="small">Add pictures from your phone or computer. You can pick several at once.${known ? ` The ${known} pictures this theme was set up for go straight to their spots; any other picture fills the spots that are still empty.` : ' The first one fills every spot, and you can choose different ones later.'} Pictures stay on this device and aren't uploaded to your Gist.</div>`;
+    : `<div class="small">Add pictures from your phone or computer. You can pick several at once.${known ? ` The ${known} pictures this theme was set up for go straight to their spots; any other picture fills the spots that are still empty.` : ' The first one fills every spot, and you can choose different ones later.'} ${gistConfig.gistId && gistConfig.token ? ' With Cloud sync on, they also go to your other devices through your secret Gist.' : ' They stay on this device; turn on Cloud sync to have them on your other devices too.'}</div>`;
   const spots = n ? `<div class="spot-list">${ART_SPOTS.map(s => {
     const r = artSpot(s.key);
     const ov = cfg.spots[s.key];
@@ -7880,6 +7887,8 @@ function openThemePanel(sub) {
       ${n ? `<div class="pic-grid">${artThumbs(null, false)}</div>` : ''}
       ${spots}
       ${opts}
+      ${n || artSyncConnected() ? `<label class="mask-toggle"><input type="checkbox" id="artSyncOn" ${artSyncEnabled() ? 'checked' : ''}> Sync pictures to my other devices</label>
+      <div class="small art-sync-line" id="artSyncLine">${escapeHtml(artSyncText())}</div>` : ''}
       ${n ? '<div class="controls"><button type="button" class="sm danger" id="artRemoveAll">Remove all pictures</button></div>' : ''}
       <input type="file" id="artFile" accept="image/*" multiple class="hidden">
       <div class="small" id="artMsg" role="status"></div>
@@ -7907,9 +7916,15 @@ function openThemePanel(sub) {
   if ($('artPage')) $('artPage').onchange = async e => { art.cfg.opts.page = e.target.checked; await artSaveCfg(); applyArtLayout(); openThemePanel(); };
   if ($('artOpacity')) $('artOpacity').oninput = e => { art.cfg.opts.opacity = Number(e.target.value); $('themeArt').style.opacity = e.target.value; clearTimeout(art.saveT); art.saveT = setTimeout(artSaveCfg, 300); };
   if ($('artMatch')) $('artMatch').onchange = async e => { art.cfg.opts.match = e.target.checked; await artSaveCfg(); applyArtPalette(); };
+  if ($('artSyncOn')) $('artSyncOn').onchange = e => {
+    safeStorage.set('lll-art-sync', e.target.checked ? '1' : '0');
+    if (e.target.checked) artSyncSoon(200);
+    artSyncRender();
+  };
   if ($('artRemoveAll')) $('artRemoveAll').onclick = () => {
     showConfirm('Remove all pictures?', `The ${n} picture${n > 1 ? 's' : ''} for ${THEMES[currentTheme].name} will be removed from this device. The theme's colours stay.`, async () => {
       for (const id of [...art.cfg.pics]) { try { await artDel('pic:' + id); } catch (_) {} }
+      await artTombstone([...art.cfg.pics]);
       art.cfg = artEmptyCfg();
       art.pics.clear();
       art.urls.forEach(u => URL.revokeObjectURL(u));
@@ -8022,12 +8037,293 @@ function openPicEditor(id) {
     if (!ci || !li) return;
     const credit = ci.value.trim(), link = li.value.trim();
     if (credit === (pic.credit || '') && link === (pic.link || '')) return;
-    pic.credit = credit; pic.link = link;
-    artPut('pic:' + pic.id, pic).catch(() => {});
+    pic.credit = credit; pic.link = link; pic.u = Date.now();
+    artPut('pic:' + pic.id, pic).then(() => artSyncSoon()).catch(() => {});
     renderArtCredit();
   }
   $('picRemove').onclick = async () => { await artRemovePic(id); openThemePanel(); };
 }
+
+// ---------- syncing pictures through the Gist ----------
+// The progress Gist gets a small list of pictures (last-layer-lab-pictures.txt);
+// the pictures themselves go to a second secret Gist, one file each, so a
+// normal progress sync never has to download them.
+const ART_MANIFEST = 'last-layer-lab-pictures.txt';
+const artSync = { timer: 0, running: false, again: false, state: 'idle', msg: '', files: null, filesAt: 0, lastRun: 0 };
+function artSyncConnected() { return !!(gistConfig.gistId && gistConfig.token); }
+function artSyncEnabled() { return safeStorage.get('lll-art-sync', '1') !== '0'; }
+function artSyncText() {
+  if (!artSyncConnected()) return 'Cloud sync is off, so these pictures are only on this device.';
+  if (!artSyncEnabled()) return 'Pictures stay on this device only.';
+  if (artSync.state === 'syncing') return artSync.msg || 'Syncing pictures…';
+  if (artSync.state === 'error') return artSync.msg || "Pictures couldn't sync. They'll try again next time.";
+  if (artSync.state === 'done') return artSync.msg || 'Pictures are synced.';
+  return 'Pictures sync with your other devices through your secret Gist.';
+}
+function artSyncRender() {
+  const el = $('artSyncLine');
+  if (el) el.textContent = artSyncText();
+}
+function artSyncSet(state, msg) {
+  artSync.state = state;
+  artSync.msg = msg || '';
+  artSyncRender();
+}
+function artNoteGistFiles(files) { artSync.files = files; artSync.filesAt = Date.now(); }
+function artSyncSoon(ms = 2500) {
+  if (!artSyncConnected() || !artSyncEnabled()) return;
+  clearTimeout(artSync.timer);
+  artSync.timer = setTimeout(artSyncRun, ms);
+}
+async function artTombstone(ids) {
+  let del = {};
+  try { del = (await artGet('sync:deleted')) || {}; } catch (_) {}
+  const now = Date.now();
+  ids.forEach(id => { del[id] = now; });
+  try { await artPut('sync:deleted', del); } catch (_) {}
+  artSyncSoon();
+}
+
+function artB64FromBuf(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function artBufFromB64(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+// A Gist file over 1 MB isn't sent back whole, so big pictures are re-saved smaller for the upload.
+async function artUploadData(pic) {
+  let buf = pic.buf, type = pic.type || 'image/jpeg';
+  if (buf.byteLength * 1.37 > 900000) {
+    const url = URL.createObjectURL(new Blob([buf], { type }));
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      for (const [max, q] of [[1800, 0.86], [1500, 0.82], [1200, 0.8], [1000, 0.75]]) {
+        const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(img.naturalWidth * sc); cv.height = Math.round(img.naturalHeight * sc);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', q));
+        buf = await blob.arrayBuffer(); type = 'image/jpeg';
+        if (buf.byteLength * 1.37 <= 900000) break;
+      }
+    } finally { URL.revokeObjectURL(url); }
+  }
+  return `data:${type};base64,${artB64FromBuf(buf)}`;
+}
+
+async function artGh(path, opts = {}) {
+  const res = await fetch('https://api.github.com' + path, {
+    ...opts,
+    headers: {
+      'Authorization': `Bearer ${gistConfig.token}`,
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opts.body ? { 'Content-Type': 'application/json' } : {})
+    },
+    cache: 'no-store'
+  });
+  if (!res.ok) throw new Error(humanizeGistError(res.status));
+  return res.json();
+}
+async function artFileText(f) {
+  if (!f) return '';
+  if (f.truncated && f.raw_url) {
+    const r = await fetch(f.raw_url, { cache: 'no-store' });
+    if (!r.ok) throw new Error("Couldn't download a picture from your Gist.");
+    return r.text();
+  }
+  return f.content || '';
+}
+
+// What this device has, in the same shape as the Gist's list.
+async function artLocalManifest() {
+  const m = { app: 'last-layer-lab-pictures', v: 1, store: '', pics: {}, deleted: {}, themes: {} };
+  try { m.deleted = (await artGet('sync:deleted')) || {}; } catch (_) {}
+  try { m.store = (await artGet('sync:store')) || ''; } catch (_) {}
+  for (const th of Object.keys(THEMES)) {
+    const cfg = th === art.theme && art.cfg ? art.cfg : await artLoadCfg(th);
+    m.themes[th] = { pics: [...cfg.pics], spots: cfg.spots || {}, opts: cfg.opts || {}, u: cfg.u || 0 };
+    for (const id of cfg.pics) {
+      let p = th === art.theme ? art.pics.get(id) : null;
+      if (!p) { try { p = await artGet('pic:' + id); } catch (_) { p = null; } }
+      if (!p || !p.buf) continue;
+      m.pics[id] = { theme: th, preset: p.preset || null, hash: p.hash || '', w: p.w, h: p.h, type: p.type || 'image/jpeg',
+        palette: p.palette || null, focus: p.focus || null, credit: p.credit || '', link: p.link || '', added: p.added || 0, u: p.u || p.added || 0 };
+    }
+  }
+  return m;
+}
+function artMergeManifests(a, b) {
+  const out = { app: 'last-layer-lab-pictures', v: 1, store: b.store || a.store || '', pics: {}, deleted: { ...(a.deleted || {}) }, themes: {} };
+  for (const [id, t] of Object.entries(b.deleted || {})) out.deleted[id] = Math.max(out.deleted[id] || 0, t);
+  for (const src of [a.pics || {}, b.pics || {}]) {
+    for (const [id, p] of Object.entries(src)) {
+      if (out.deleted[id]) continue;
+      if (!out.pics[id] || (p.u || 0) > (out.pics[id].u || 0)) out.pics[id] = { ...p };
+    }
+  }
+  // the same picture added on two devices before they synced: keep one
+  const remap = {};
+  const list = Object.entries(out.pics).sort((x, y) => (x[1].added || 0) - (y[1].added || 0) || (x[0] < y[0] ? -1 : 1));
+  for (let i = 0; i < list.length; i++) {
+    const [id, p] = list[i];
+    if (remap[id]) continue;
+    for (let j = i + 1; j < list.length; j++) {
+      const [id2, q] = list[j];
+      if (remap[id2] || q.theme !== p.theme) continue;
+      const same = (p.preset && p.preset === q.preset) || artHashDist(p.hash, q.hash) <= 40;
+      if (same) { remap[id2] = id; out.deleted[id2] = Date.now(); delete out.pics[id2]; }
+    }
+  }
+  const fix = id => remap[id] || id;
+  for (const th of Object.keys(THEMES)) {
+    const ta = (a.themes || {})[th], tb = (b.themes || {})[th];
+    const win = !ta ? tb : (!tb ? ta : ((tb.u || 0) > (ta.u || 0) ? tb : ta));
+    const base = win ? JSON.parse(JSON.stringify(win)) : { pics: [], spots: {}, opts: {}, u: 0 };
+    const order = [];
+    for (const id of [...(base.pics || []), ...((ta && ta.pics) || []), ...((tb && tb.pics) || [])].map(fix)) {
+      if (out.pics[id] && out.pics[id].theme === th && !order.includes(id)) order.push(id);
+    }
+    for (const [id, p] of Object.entries(out.pics)) if (p.theme === th && !order.includes(id)) order.push(id);
+    base.pics = order;
+    for (const v of Object.values(base.spots || {})) if (v && v.pic) v.pic = fix(v.pic);
+    out.themes[th] = base;
+  }
+  // tombstones older than 90 days are no longer needed
+  const cut = Date.now() - 90 * 864e5;
+  for (const [id, t] of Object.entries(out.deleted)) if (t < cut) delete out.deleted[id];
+  return out;
+}
+function artCanon(v) {
+  if (Array.isArray(v)) return v.map(artCanon);
+  if (v && typeof v === 'object') { const o = {}; Object.keys(v).sort().forEach(k => { o[k] = artCanon(v[k]); }); return o; }
+  return v;
+}
+function artManifestText(m) { return JSON.stringify(artCanon(m), null, 1); }
+
+async function artSyncRun() {
+  if (!artSyncConnected() || !artSyncEnabled()) return;
+  if (artSync.running) { artSync.again = true; return; }
+  if (!navigator.onLine) { artSyncSet('error', "You're offline. Pictures will sync when you're back online."); return; }
+  if (typeof timerBusy === 'function' && timerBusy()) { artSyncSoon(4000); return; }
+  artSync.running = true;
+  artSync.lastRun = Date.now();
+  try {
+    artSyncSet('syncing', 'Checking your pictures…');
+    // 1. the list in the progress Gist
+    let files = artSync.files && Date.now() - artSync.filesAt < 15000 ? artSync.files : null;
+    if (!files) files = (await artGh(`/gists/${encodeURIComponent(gistConfig.gistId)}`)).files || {};
+    artSync.files = null;
+    let remote = { pics: {}, deleted: {}, themes: {}, store: '' };
+    const mf = files[ART_MANIFEST];
+    if (mf) { try { remote = JSON.parse(await artFileText(mf)) || remote; } catch (_) {} }
+    const local = await artLocalManifest();
+    if (!mf && !Object.keys(local.pics).length) { artSyncSet('done', 'No pictures to sync yet.'); return; }
+    const merged = artMergeManifests(local, remote);
+    // 2. where the pictures live
+    if (!merged.store && Object.keys(merged.pics).length) {
+      const g = await artGh('/gists', { method: 'POST', body: JSON.stringify({
+        public: false,
+        description: 'Last Layer Lab theme pictures (secret: copies for your own devices)',
+        files: { 'README.md': { content: 'This secret Gist holds the theme pictures for your Last Layer Lab, so they appear on all your devices.\nKeep its link to yourself.\n' } }
+      }) });
+      merged.store = g.id;
+    }
+    if (merged.store) { try { await artPut('sync:store', merged.store); } catch (_) {} }
+    // 3. upload pictures the Gist doesn't have yet
+    const remotePics = remote.pics || {};
+    const toUp = Object.keys(merged.pics).filter(id => !remotePics[id] && local.pics[id]);
+    let done = 0;
+    let batch = {}, size = 0;
+    const flush = async () => {
+      if (!Object.keys(batch).length) return;
+      await artGh(`/gists/${encodeURIComponent(merged.store)}`, { method: 'PATCH', body: JSON.stringify({ files: batch }) });
+      batch = {}; size = 0;
+    };
+    for (const id of toUp) {
+      const p = await artGet('pic:' + id);
+      if (!p || !p.buf) { delete merged.pics[id]; continue; }
+      const data = await artUploadData(p);
+      batch[`pic-${id}.txt`] = { content: data };
+      size += data.length;
+      done++;
+      artSyncSet('syncing', `Uploading pictures… ${done} of ${toUp.length}`);
+      if (size > 2.5e6) await flush();
+    }
+    // removed pictures leave the picture Gist too
+    if (merged.store) {
+      for (const id of Object.keys(merged.deleted)) if (remotePics[id]) batch[`pic-${id}.txt`] = null;
+    }
+    await flush();
+    // 4. download pictures this device doesn't have
+    const toDown = Object.keys(merged.pics).filter(id => !local.pics[id]);
+    if (toDown.length && merged.store) {
+      artSyncSet('syncing', `Downloading ${toDown.length} picture${toDown.length > 1 ? 's' : ''}…`);
+      const store = await artGh(`/gists/${encodeURIComponent(merged.store)}`);
+      let n = 0;
+      for (const id of toDown) {
+        const meta = merged.pics[id];
+        const text = await artFileText((store.files || {})[`pic-${id}.txt`]);
+        const mm = /^data:([^;]+);base64,(.+)$/s.exec(text.trim());
+        if (!mm) { delete merged.pics[id]; continue; }
+        await artPut('pic:' + id, { id, theme: meta.theme, preset: meta.preset, hash: meta.hash, buf: artBufFromB64(mm[2]), type: mm[1],
+          w: meta.w, h: meta.h, palette: meta.palette, focus: meta.focus, credit: meta.credit, link: meta.link, added: meta.added, u: meta.u });
+        n++;
+        artSyncSet('syncing', `Downloading pictures… ${n} of ${toDown.length}`);
+      }
+    }
+    // 5. bring this device in line with the merged list
+    for (const [id, meta] of Object.entries(merged.pics)) {
+      if (!local.pics[id] || (meta.u || 0) <= (local.pics[id].u || 0)) continue;
+      const p = await artGet('pic:' + id);
+      if (p) { Object.assign(p, { credit: meta.credit, link: meta.link, focus: meta.focus, u: meta.u }); await artPut('pic:' + id, p); }
+    }
+    for (const id of Object.keys(merged.deleted)) if (local.pics[id]) { try { await artDel('pic:' + id); } catch (_) {} }
+    for (const [th, t] of Object.entries(merged.themes)) {
+      const keep = t.pics.filter(id => merged.pics[id]);
+      await artPut('cfg:' + th, { pics: keep, spots: t.spots || {}, opts: t.opts || {}, u: t.u || 0 });
+    }
+    try { await artPut('sync:deleted', merged.deleted); } catch (_) {}
+    // 6. save the list back to the progress Gist if anything changed
+    const text = artManifestText(merged);
+    const before = mf ? artManifestText(remote) : '';
+    if (text !== before) {
+      await artGh(`/gists/${encodeURIComponent(gistConfig.gistId)}`, { method: 'PATCH', body: JSON.stringify({ files: { [ART_MANIFEST]: { content: text } } }) });
+    }
+    const changedHere = toDown.length || Object.keys(merged.deleted).some(id => local.pics[id]) ||
+      JSON.stringify(merged.themes[currentTheme]) !== JSON.stringify(local.themes[currentTheme]) ||
+      Object.entries(merged.pics).some(([id, m]) => local.pics[id] && (m.u || 0) > (local.pics[id].u || 0));
+    if (changedHere) {
+      await loadThemeArt(currentTheme);
+      if (!$('tmModal').classList.contains('hidden') && $('artSyncLine')) openThemePanel();
+    }
+    const total = Object.keys(merged.pics).length;
+    artSyncSet('done', total ? `${total} picture${total > 1 ? 's' : ''} synced with your other devices.` : 'Pictures are synced.');
+  } catch (err) {
+    artSyncSet('error', `Pictures couldn't sync: ${err && err.message ? err.message : err}`);
+  } finally {
+    artSync.running = false;
+    if (artSync.again) { artSync.again = false; artSyncSoon(500); }
+  }
+}
+// After every full sync (startup, Connect, Sync now), check the pictures too.
+{
+  const core = runConnectAndSync;
+  runConnectAndSync = async function (...args) {
+    const r = await core.apply(this, args);
+    artSyncSoon(300);
+    return r;
+  };
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Date.now() - artSync.lastRun > 15 * 60000) artSyncSoon(1000);
+});
 
 $('themeBtn').onclick = () => openThemePanel();
 applyTheme(currentTheme, false);
