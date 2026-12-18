@@ -995,6 +995,32 @@ html.has-art .case.state-hesitated{background-color:color-mix(in srgb,var(--tint
 .timer-stage.has-art .tm-hint{background:color-mix(in srgb,var(--stage,var(--bg)) 78%,transparent);border-radius:99px;padding:1px 10px}
 .timer-stage .tm-device,.timer-stage .tm-insp-pill,.timer-stage .tm-hands{z-index:1}
 .timer-stage.st-running .tm-art,body.tm-focus .timer-stage .tm-art{opacity:calc(var(--tm-art-o,.5) * .35)}
+/* PB celebration */
+.tm-pb{position:absolute;z-index:0;pointer-events:none;background-repeat:no-repeat;display:none}
+.timer-stage.pb-on .tm-pb{display:block;animation:pb-in .45s ease-out both}
+@keyframes pb-in{from{opacity:0;transform:scale(1.04)}to{opacity:1;transform:none}}
+.timer-stage[data-pb-layout="side"] .tm-pb{top:0;bottom:0;right:0;width:58%;
+  -webkit-mask-image:linear-gradient(90deg,transparent 0,rgba(0,0,0,.6) 14%,#000 30%);mask-image:linear-gradient(90deg,transparent 0,rgba(0,0,0,.6) 14%,#000 30%)}
+.timer-stage[data-pb-layout="top"] .tm-pb{top:0;left:0;right:0;height:64%;
+  -webkit-mask-image:linear-gradient(180deg,#000 62%,transparent 100%);mask-image:linear-gradient(180deg,#000 62%,transparent 100%)}
+.timer-stage.pb-on .tm-art{opacity:0}
+.timer-stage.pb-on[data-pb-layout="side"]{align-items:flex-start;padding-left:clamp(22px,6%,60px)}
+.timer-stage.pb-on[data-pb-layout="side"] .tm-hint{text-align:left}
+.timer-stage.pb-on[data-pb-layout="top"]{justify-content:flex-end;padding-bottom:30px}
+.timer-stage.pb-on .tm-time{color:var(--brand,var(--accent));text-shadow:0 0 22px var(--stage,var(--bg)),0 0 6px var(--stage,var(--bg))}
+.tm-pb-badge{display:none;position:relative;z-index:1;flex-direction:column;gap:1px}
+.timer-stage.pb-on .tm-pb-badge{display:flex;animation:pb-badge .5s cubic-bezier(.2,1.4,.4,1) .1s both}
+.timer-stage.pb-on[data-pb-layout="top"] .tm-pb-badge{align-items:center;text-align:center}
+@keyframes pb-badge{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:none}}
+.tm-pb-badge b{font-family:var(--font-display);font-size:clamp(19px,2.6vw,26px);font-weight:700;color:var(--text);line-height:1.15;
+  text-shadow:0 0 14px var(--stage,var(--bg)),0 0 4px var(--stage,var(--bg))}
+.tm-pb-badge span{font-size:13.5px;font-weight:600;color:var(--text-soft,var(--muted));font-variant-numeric:tabular-nums;
+  text-shadow:0 0 10px var(--stage,var(--bg))}
+.tm-confetti{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
+.tm-confetti i{position:absolute;top:-14px;width:8px;height:12px;border-radius:2px;opacity:.95;
+  animation-name:pb-fall;animation-timing-function:cubic-bezier(.3,.6,.5,1);animation-fill-mode:both}
+@keyframes pb-fall{from{transform:translate(0,0) rotate(0)}to{transform:translate(var(--dx,0),calc(100% + 460px)) rotate(var(--rot,360deg));opacity:0}}
+@media (prefers-reduced-motion:reduce){.timer-stage.pb-on .tm-pb,.timer-stage.pb-on .tm-pb-badge{animation:none}}
 /* page */
 #themeArt.soft{filter:blur(10px) saturate(1.1);transform:scale(1.05)}
 /* Recall test reactions */
@@ -5877,7 +5903,8 @@ function tmAddSolve(t, p, src) {
   const after = tmBestMarks(ses, s.k);
   saveTimerData();
   tmNewScramble(true);
-  if (typeof artCelebrate === 'function' && solveValue(s) !== Infinity) artCelebrate(before, after);
+  if (typeof artPbEnd === 'function') artPbEnd();
+  if (typeof artCelebrate === 'function' && solveValue(s) !== Infinity) artCelebrate(before, after, s.i);
   tmRenderData();
   if (typeof refreshCaseTimeViews === 'function') refreshCaseTimeViews();
   return s;
@@ -5908,6 +5935,7 @@ function tmFindSolve(id) {
 function tmSetPenalty(id, p) {
   const f = tmFindSolve(id);
   if (!f || f.s.p === p) return;
+  if (typeof artPbSolveChanged === 'function') artPbSolveChanged(id);
   f.s.p = p;
   f.s.u = Date.now();
   saveTimerData();
@@ -5927,6 +5955,7 @@ function tmSetComment(id, text) {
 function tmDeleteSolve(id) {
   const f = tmFindSolve(id);
   if (!f) return;
+  if (typeof artPbSolveChanged === 'function') artPbSolveChanged(id);
   f.ses.solves = f.ses.solves.filter(x => x.i !== id);
   timerData.deleted.solves[id] = Date.now();
   saveTimerData();
@@ -6160,7 +6189,10 @@ function tmRenderState() {
     else if (h === 'L' || h === 'R' || h === 'C') base = 'holding';
   }
   const gated = tm.gate && !live && base === 'idle' && !tm.inspecting;
-  stage.className = 'timer-stage st-' + base + (tm.inspecting ? ' st-inspect' : '') + (gated ? ' st-gated' : '') + (stage.querySelector('.tm-art') && stage.querySelector('.tm-art')._art ? ' has-art' : '');
+  // the PB celebration lasts until the next solve begins
+  if (typeof artPbActive === 'function' && artPbActive() && (base !== 'idle' || tm.inspecting || tm.pendingInspect)) artPbEnd();
+  const pbOn = typeof artPbActive === 'function' && artPbActive();
+  stage.className = 'timer-stage st-' + base + (tm.inspecting ? ' st-inspect' : '') + (gated ? ' st-gated' : '') + (stage.querySelector('.tm-art') && stage.querySelector('.tm-art')._art ? ' has-art' : '') + (pbOn ? ' pb-on' : '');
   $('tmGate').classList.toggle('hidden', !gated);
   tmRenderDrill();
 
@@ -7185,19 +7217,20 @@ const ART_SPOTS = [
   { key: 'banner', label: 'Banner', desc: 'Across the top of the page', shape: 'wide' },
   { key: 'avatar', label: 'Header', desc: 'Round picture next to the title', shape: 'round' },
   { key: 'timer', label: 'Timer', desc: 'Behind the timer digits', shape: 'timer' },
+  { key: 'pb', label: 'New PB', desc: 'Fills the timer when you beat your best single or ao5', shape: 'timer' },
   { key: 'page', label: 'Page background', desc: 'Faint, behind everything', shape: 'tall' },
   { key: 'instant', label: 'Instant', desc: 'Recall test, after you rate Instant', shape: 'square' },
   { key: 'hesitated', label: 'Hesitated', desc: 'Recall test, after you rate Hesitated', shape: 'square' },
   { key: 'forgot', label: 'Forgot', desc: 'Recall test, with the algorithm you forgot', shape: 'square' },
-  { key: 'best', label: 'New best', desc: 'When you beat your best single, ao5 or case time', shape: 'square' },
+  { key: 'best', label: 'New case best', desc: 'Recall test, when a timed case beats its best', shape: 'square' },
   { key: 'summary', label: 'Test results', desc: 'Top of the Recall test results', shape: 'wide' }
 ];
-const ART_REACT_SPOTS = ['instant', 'hesitated', 'forgot', 'best', 'summary'];
+const ART_REACT_SPOTS = ['instant', 'hesitated', 'forgot', 'best', 'pb', 'summary'];
 // Tuned placements for the pictures each theme was designed around. Each
 // picture is known only by a fingerprint of its shapes (no image data):
 // cx/cy is the point kept in view, ax/ay where it sits in the spot, zoom
 // how far to crop in, rot a quarter-turn applied when the picture is added.
-const ART_PRESETS = /*ART_PRESETS*/{"marin":{"pics":{"jump":{"hash":"68e7a0f8857a4cd90eca4d999b241adc52f091f103b8626c48c640baa4e0e80fd3e7a7f04810bfbf120e27d97fac9df207fce007e001780ffe30ffff","ar":0.5623},"chibi":{"hash":"00e401782af05980e5514b91d7044e0cb518bb11242e039c23313e220c40000c27ef07fc8fe17c01200e044087b853a03a300cf8043b7fffff98f899","ar":1.0},"plush":{"hash":"00000000030006807e003c011c071808f021e061fa40fc03d86d30acf5b0f800fffedffff3c0fc00f00007c00f3008101fc030007ff01ffe3ffd86bf","ar":0.5627},"lookback":{"hash":"00000000000000000001e007000d806d60fbc06400d801a403c007800700000000000000000007f00ff00ff836383ffc0ffc0d6c09ac02cc04100070","ar":0.5627},"smile":{"hash":"ee9cc810b27146bb2c75536c3170aae13106e263a5860f012f8007635eba9ee0f60b4c39497970c43c02a008811f41f70e70bfe0f3c50047c05fdc89","ar":1.0},"pocky":{"hash":"0018211bc1b6027807660ca06542da04e460cb079d4d78a2f155a327444c00431219ff81c7c80e1ae0fbe31800051e3af0f5d7d57387000f0aec8dcc","ar":1.0},"wink":{"hash":"c44c28dc50b8c531606629c229917921d2486081c94d9c0e881b301640788f19dff817f098ac7e34c01d890818fa3f96a42d47c32006be7e7dbfcedb","ar":1.0},"shades":{"hash":"ca069c99a823320f932b224a6548569c05092a386f116ed279c9f26a6c6a9ffe1efc7ff8efc9e8ecd002ef16e78b102e058dbcf3d6dbe1ffecdc413e","ar":1.0},"fanwink":{"hash":"07905c517902e721c65f42ae4c6918b64be557cb659eaf367e3e1c2e798c1f97ef3a041aca3f3de5fc0db97cd1373edf2c624818bf911fec230671ff","ar":0.597},"cosplay":{"hash":"000000040008e04c7981f139710673a1ded7f9c701a003800a0020007000f000ff000fff30fe8fdb783fe73f48c711ffaf60ef017c1ffbff70ff0dff","ar":0.4502,"rot":90}},"page":true,"spots":{"banner":[{"pic":"fanwink","cx":0.45,"cy":0.19,"bw":0.6}],"avatar":[{"pic":"smile","cx":0.5,"cy":0.4,"zoom":2.3}],"timer":[{"pic":"lookback","fit":"h","cx":0.45,"cy":0.52,"zoom":1.6,"ax":0.78,"ay":0.5,"o":0.62}],"page":[{"pic":"plush","cx":0.5,"cy":0.55,"o":0.24,"blur":true}],"instant":[{"pic":"wink","cx":0.48,"cy":0.45,"zoom":1.35}],"hesitated":[{"pic":"pocky","cx":0.4,"cy":0.47,"zoom":1.25}],"forgot":[{"pic":"chibi","cx":0.5,"cy":0.45,"zoom":1.3}],"best":[{"pic":"shades","cx":0.5,"cy":0.38,"zoom":1.3},{"pic":"jump","cx":0.47,"cy":0.2,"zoom":1.6}],"summary":[{"pic":"cosplay","cx":0.45,"cy":0.5}]}},"fubuki":{"pics":{"foxhands":{"hash":"80e109c35906660c4a1a9a333a6ad4e321974b5e8579899b071b271026307ff82fc01e487b5c4deef706f8d63fe800400b18f4beae6c0f2402323014","ar":0.6158},"callme":{"hash":"aa899c921dd4533c15d04de09bc317866f84de223c635874bb41666cc473f0000180ec003800dbdf1bfbfbff433e040046640fbc39f21def02181010","ar":0.9097},"confetti":{"hash":"285284de24bc58fcc549ba9731a4f2c8c501d88493c30eda45a2096c18f1f9d7f0c631003e7a8ef80f7d30ff7106f8061e990e3c77e8dbec8fff0c30","ar":1.0},"eyes":{"hash":"f809002402047045e009e005cc0b707406a345c7882e24fe19383a308026e00bc3f877c4a8ff94e0800f00303ac30cfe90f8c367311c5e409701c0cf","ar":0.7365},"chibigrid":{"hash":"224444888911122224444888c193288a0b2328e471dc629824318b291a63000000000000ffff000000c103384001880a3fff01f004e0031fff581ff8","ar":0.4617},"stare":{"hash":"001e015d80b880a6934a249257462c3267408e12d407e00f000383000003fe300000000034982c92f7a75bfd89f9fee7f9df0000000000000780e007","ar":0.4598},"peace":{"hash":"1320c940c28093094a0bb41368e7711ec23d82f644f18ecf066d09c8739033788e3cc9bce6543fe231fde53ccffc9f7c0ec22118701c88f4f3d02700","ar":0.8009},"crown":{"hash":"03009b01936213c4630047034e072c0c781b7016e035606684d9029a1fe1b37f8007f00ffbdfe7e7e6c7c3270010fcc8db305bf007f0146c7c9e8260","ar":1.0}},"page":true,"spots":{"banner":[{"pic":"peace","cx":0.5,"cy":0.4,"bw":0.6,"m":{"cy":0.3}}],"avatar":[{"pic":"confetti","cx":0.5,"cy":0.48,"zoom":2.0}],"timer":[{"pic":"crown","fit":"h","cx":0.55,"cy":0.5,"zoom":1,"ax":0.78,"ay":0.5,"o":0.55}],"page":[{"pic":"chibigrid","cx":0.5,"cy":0.2,"o":0.14}],"instant":[{"pic":"foxhands","cx":0.42,"cy":0.4,"zoom":1.6}],"hesitated":[{"pic":"callme","cx":0.48,"cy":0.5,"zoom":1.2}],"forgot":[{"pic":"stare","cx":0.5,"cy":0.66,"zoom":1.2}],"best":[{"pic":"chibigrid","cx":0.62,"cy":0.74,"zoom":1.1}],"summary":[{"pic":"eyes","cx":0.47,"cy":0.28}]}}};
+const ART_PRESETS = /*ART_PRESETS*/{"marin":{"pics":{"jump":{"hash":"68e7a0f8857a4cd90eca4d999b241adc52f091f103b8626c48c640baa4e0e80fd3e7a7f04810bfbf120e27d97fac9df207fce007e001780ffe30ffff","ar":0.5623},"chibi":{"hash":"00e401782af05980e5514b91d7044e0cb518bb11242e039c23313e220c40000c27ef07fc8fe17c01200e044087b853a03a300cf8043b7fffff98f899","ar":1.0},"plush":{"hash":"00000000030006807e003c011c071808f021e061fa40fc03d86d30acf5b0f800fffedffff3c0fc00f00007c00f3008101fc030007ff01ffe3ffd86bf","ar":0.5627},"lookback":{"hash":"00000000000000000001e007000d806d60fbc06400d801a403c007800700000000000000000007f00ff00ff836383ffc0ffc0d6c09ac02cc04100070","ar":0.5627},"smile":{"hash":"ee9cc810b27146bb2c75536c3170aae13106e263a5860f012f8007635eba9ee0f60b4c39497970c43c02a008811f41f70e70bfe0f3c50047c05fdc89","ar":1.0},"pocky":{"hash":"0018211bc1b6027807660ca06542da04e460cb079d4d78a2f155a327444c00431219ff81c7c80e1ae0fbe31800051e3af0f5d7d57387000f0aec8dcc","ar":1.0},"wink":{"hash":"c44c28dc50b8c531606629c229917921d2486081c94d9c0e881b301640788f19dff817f098ac7e34c01d890818fa3f96a42d47c32006be7e7dbfcedb","ar":1.0},"shades":{"hash":"ca069c99a823320f932b224a6548569c05092a386f116ed279c9f26a6c6a9ffe1efc7ff8efc9e8ecd002ef16e78b102e058dbcf3d6dbe1ffecdc413e","ar":1.0},"fanwink":{"hash":"07905c517902e721c65f42ae4c6918b64be557cb659eaf367e3e1c2e798c1f97ef3a041aca3f3de5fc0db97cd1373edf2c624818bf911fec230671ff","ar":0.597},"cosplay":{"hash":"000000040008e04c7981f139710673a1ded7f9c701a003800a0020007000f000ff000fff30fe8fdb783fe73f48c711ffaf60ef017c1ffbff70ff0dff","ar":0.4502,"rot":90},"cheer":{"hash":"2c9079406341c143ab0726063409785138a3694194a76858d089a5a3578e0c140c2e8f96d7ebfa8f7e7d380338031e5b5e3a53f7f2e3430f0de314d8","ar":1}},"page":true,"spots":{"banner":[{"pic":"fanwink","cx":0.45,"cy":0.19,"bw":0.6}],"avatar":[{"pic":"smile","cx":0.5,"cy":0.4,"zoom":2.3}],"timer":[{"pic":"lookback","fit":"h","cx":0.45,"cy":0.52,"zoom":1.6,"ax":0.78,"ay":0.5,"o":0.62}],"page":[{"pic":"plush","cx":0.5,"cy":0.55,"o":0.24,"blur":true}],"instant":[{"pic":"wink","cx":0.48,"cy":0.45,"zoom":1.35}],"hesitated":[{"pic":"pocky","cx":0.4,"cy":0.47,"zoom":1.25}],"forgot":[{"pic":"chibi","cx":0.5,"cy":0.45,"zoom":1.3}],"best":[{"pic":"shades","cx":0.5,"cy":0.38,"zoom":1.3},{"pic":"jump","cx":0.47,"cy":0.2,"zoom":1.6}],"summary":[{"pic":"cosplay","cx":0.45,"cy":0.5}],"pb":[{"pic":"cheer","cx":0.47,"cy":0.44,"zoom":1.1}]}},"fubuki":{"pics":{"foxhands":{"hash":"80e109c35906660c4a1a9a333a6ad4e321974b5e8579899b071b271026307ff82fc01e487b5c4deef706f8d63fe800400b18f4beae6c0f2402323014","ar":0.6158},"callme":{"hash":"aa899c921dd4533c15d04de09bc317866f84de223c635874bb41666cc473f0000180ec003800dbdf1bfbfbff433e040046640fbc39f21def02181010","ar":0.9097},"confetti":{"hash":"285284de24bc58fcc549ba9731a4f2c8c501d88493c30eda45a2096c18f1f9d7f0c631003e7a8ef80f7d30ff7106f8061e990e3c77e8dbec8fff0c30","ar":1.0},"eyes":{"hash":"f809002402047045e009e005cc0b707406a345c7882e24fe19383a308026e00bc3f877c4a8ff94e0800f00303ac30cfe90f8c367311c5e409701c0cf","ar":0.7365},"chibigrid":{"hash":"224444888911122224444888c193288a0b2328e471dc629824318b291a63000000000000ffff000000c103384001880a3fff01f004e0031fff581ff8","ar":0.4617},"stare":{"hash":"001e015d80b880a6934a249257462c3267408e12d407e00f000383000003fe300000000034982c92f7a75bfd89f9fee7f9df0000000000000780e007","ar":0.4598},"peace":{"hash":"1320c940c28093094a0bb41368e7711ec23d82f644f18ecf066d09c8739033788e3cc9bce6543fe231fde53ccffc9f7c0ec22118701c88f4f3d02700","ar":0.8009},"crown":{"hash":"03009b01936213c4630047034e072c0c781b7016e035606684d9029a1fe1b37f8007f00ffbdfe7e7e6c7c3270010fcc8db305bf007f0146c7c9e8260","ar":1.0},"deskpeace":{"hash":"81bdc1f0e2b8c97cb2dc6db09f310fe6a3498a932e393c3642c884d50d9202008601e0ff31fe0830f90917fd43f84230fc07e0d0883e8f6f3c05ffff","ar":0.8101}},"page":true,"spots":{"banner":[{"pic":"peace","cx":0.5,"cy":0.4,"bw":0.6,"m":{"cy":0.3}}],"avatar":[{"pic":"confetti","cx":0.5,"cy":0.48,"zoom":2.0}],"timer":[{"pic":"crown","fit":"h","cx":0.55,"cy":0.5,"zoom":1,"ax":0.78,"ay":0.5,"o":0.55}],"page":[{"pic":"chibigrid","cx":0.5,"cy":0.2,"o":0.14}],"instant":[{"pic":"foxhands","cx":0.42,"cy":0.4,"zoom":1.6}],"hesitated":[{"pic":"callme","cx":0.48,"cy":0.5,"zoom":1.2}],"forgot":[{"pic":"stare","cx":0.5,"cy":0.66,"zoom":1.2}],"best":[{"pic":"chibigrid","cx":0.62,"cy":0.74,"zoom":1.1}],"summary":[{"pic":"eyes","cx":0.47,"cy":0.28}],"pb":[{"pic":"deskpeace","cx":0.62,"cy":0.45,"zoom":1.15}]}}};
 
 let currentTheme = THEMES[safeStorage.get('lll-theme', 'classic')] ? safeStorage.get('lll-theme', 'classic') : 'classic';
 const art = { theme: null, cfg: null, pics: new Map(), urls: new Map(), ro: null, toastTimer: 0 };
@@ -7753,15 +7786,94 @@ function artToast(title, sub) {
   clearTimeout(art.toastTimer);
   art.toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
+// ---------- the timer's PB celebration ----------
+// When a solve beats your best single or ao5, the timer pad turns into a
+// celebration: the PB picture, your time beside it, and a burst of confetti.
+// It stays until you start the next solve.
+function artPbActive() { return !!art.pb; }
+function artPbLayout(stage) { return stage.clientWidth / Math.max(1, stage.clientHeight) > 1.25 ? 'side' : 'top'; }
+function artPbShow(title, sub, solveId) {
+  const stage = $('tmStage');
+  if (!stage) return false;
+  const r = artSpot('pb', true) || artSpot('best', true);
+  if (!r) return false;
+  let el = stage.querySelector('.tm-pb');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'tm-pb art-fit';
+    el.setAttribute('aria-hidden', 'true');
+    const after = stage.querySelector('.tm-art');
+    stage.insertBefore(el, after ? after.nextSibling : stage.firstChild);
+  }
+  let badge = stage.querySelector('.tm-pb-badge');
+  if (!badge) {
+    badge = document.createElement('div');
+    badge.className = 'tm-pb-badge';
+    badge.setAttribute('role', 'status');
+    badge.innerHTML = '<b></b><span></span>';
+    stage.insertBefore(badge, stage.querySelector('.tm-time'));
+  }
+  badge.querySelector('b').textContent = title;
+  badge.querySelector('span').textContent = sub;
+  art.pb = { solveId, at: Date.now() };
+  stage.dataset.pbLayout = artPbLayout(stage);
+  stage.classList.add('pb-on');
+  artPlace(el, r.pic, r.view);
+  artConfetti(stage);
+  return true;
+}
+function artPbEnd() {
+  if (!art.pb) return;
+  art.pb = null;
+  const stage = $('tmStage');
+  if (!stage) return;
+  stage.classList.remove('pb-on');
+  const c = stage.querySelector('.tm-confetti');
+  if (c) c.remove();
+}
+// Ends the celebration if the PB solve is changed (+2, DNF) or deleted.
+function artPbSolveChanged(id) { if (art.pb && art.pb.solveId === id) artPbEnd(); }
+function artConfetti(stage) {
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const old = stage.querySelector('.tm-confetti');
+  if (old) old.remove();
+  const box = document.createElement('div');
+  box.className = 'tm-confetti';
+  box.setAttribute('aria-hidden', 'true');
+  const cs = getComputedStyle(document.documentElement);
+  const cols = ['--brand', '--brand2', '--yellow', '--accent2', '--accent'].map(v => cs.getPropertyValue(v).trim()).filter(Boolean);
+  for (let i = 0; i < 26; i++) {
+    const p = document.createElement('i');
+    p.style.left = (4 + Math.random() * 92) + '%';
+    p.style.background = cols[i % cols.length] || '#f9e36d';
+    p.style.animationDelay = (Math.random() * 0.35).toFixed(2) + 's';
+    p.style.animationDuration = (1.3 + Math.random() * 0.9).toFixed(2) + 's';
+    p.style.setProperty('--dx', ((Math.random() - 0.5) * 80).toFixed(0) + 'px');
+    p.style.setProperty('--rot', ((Math.random() - 0.5) * 900).toFixed(0) + 'deg');
+    if (i % 3 === 0) p.style.borderRadius = '50%';
+    box.appendChild(p);
+  }
+  stage.appendChild(box);
+  setTimeout(() => box.remove(), 2600);
+}
+window.addEventListener('resize', () => {
+  const stage = $('tmStage');
+  if (stage && art.pb) stage.dataset.pbLayout = artPbLayout(stage);
+});
 // Called by the timer after each solve.
-function artCelebrate(before, after) {
+function artCelebrate(before, after, solveId) {
   if (!before || !after) return;
   const d = tmSettings.decimals;
+  let title = '', sub = '';
   if (Number.isFinite(before.single) && after.single < before.single) {
-    artToast(after.label ? `New best on ${after.label}` : 'New best single', `${fmtClock(after.single, d)}, was ${fmtClock(before.single, d)}`);
+    title = after.label ? `New best on ${after.label}` : 'New PB single!';
+    sub = `Beat ${fmtClock(before.single, d)} by ${fmtClock(before.single - after.single, d)}`;
   } else if (before.ao5 !== null && Number.isFinite(before.ao5) && after.ao5 !== null && after.ao5 < before.ao5) {
-    artToast('New best ao5', `${fmtClock(after.ao5, d, true)}, was ${fmtClock(before.ao5, d, true)}`);
+    title = 'New PB ao5!';
+    sub = `${fmtClock(after.ao5, d, true)}, was ${fmtClock(before.ao5, d, true)}`;
   }
+  if (!title) return;
+  if (!artPbShow(title, sub, solveId)) artToast(title, sub);
 }
 
 // ---------- adding pictures ----------
@@ -8444,9 +8556,14 @@ function rtFinish(ms) {
   rt.state = 'done';
   const prevBest = caseTimeStats(rt.c.id).best;
   rt.newBest = prevBest !== undefined && prevBest !== null && Number.isFinite(prevBest) && rt.ms < prevBest;
+  rt.prevBest = prevBest;
   rt.solveId = recordCaseSolve(rt.c.id, rt.ms, rt.scramble, rt.viaStackmat ? 'sm' : 'rt');
   rtRender();
   rtShowRating();
+  if (rt.newBest && typeof artToast === 'function') {
+    const d = tmSettings.decimals;
+    artToast('New best on this case', `${fmtClock(rt.ms, d)}, was ${fmtClock(rt.prevBest, d)}`);
+  }
   return true;
 }
 
