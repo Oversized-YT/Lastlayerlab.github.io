@@ -907,6 +907,8 @@ body.tm-focus .timer-stage .tm-device{display:none}
   .tm-last .controls button{flex:1}
 }
 
+.tm-try{display:inline-flex;gap:6px}
+
 /* ===================== Themes =====================
    Colours only (plus a generic pattern). Artwork is added by you from your own device. */
 body{background-image:var(--decor,none)}
@@ -1098,6 +1100,16 @@ html.has-art .case.state-hesitated{background-color:color-mix(in srgb,var(--tint
 }
 #artCredit a{color:inherit}
 .art-sync-line{color:var(--text-soft,var(--muted))}
+.snd-list{display:grid;gap:6px}
+.snd-row{display:grid;grid-template-columns:1fr minmax(0,170px) auto;gap:8px;align-items:center;padding:6px 8px;border-radius:12px;background:var(--panel2)}
+.snd-txt{display:flex;flex-direction:column;min-width:0}
+.snd-txt b{font-size:13.5px}
+.snd-txt span{font-size:12px;color:var(--muted)}
+.snd-row select{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 8px;color:var(--text);min-width:0;width:100%}
+.snd-chips{display:flex;flex-wrap:wrap;gap:6px}
+.snd-chip{display:inline-flex;align-items:center;gap:8px;padding:4px 4px 4px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel2);font-size:13px}
+.snd-chip i{font-style:normal;color:var(--muted);font-variant-numeric:tabular-nums}
+@media(max-width:520px){.snd-row{grid-template-columns:1fr auto}.snd-row select{grid-column:1 / -1;grid-row:2}}
 
 html[data-theme="fubuki"]{
   color-scheme:light;
@@ -1623,6 +1635,9 @@ html:not([data-theme]).has-art-banner header{border-top:3px solid var(--brand2,t
             <select id="tmSetInspection"><option value="0">Off</option><option value="1">15 s (+2 after 15, DNF after 17)</option></select></label>
           <label class="set-row"><span>Inspection alerts</span>
             <select id="tmSetAlert"><option value="voice">Voice at 8 s &amp; 12 s</option><option value="beep">Beep at 8 s &amp; 12 s</option><option value="off">Off</option></select></label>
+          <label class="set-row"><span>Alert style</span>
+            <select id="tmSetThemeSnd"><option value="1">Theme chimes and your sound clips</option><option value="0">Plain in every theme</option></select></label>
+          <div class="set-row"><span>Hear the alerts</span><span class="tm-try"><button type="button" class="sm" id="tmTry8">8 s</button><button type="button" class="sm" id="tmTry12">12 s</button></span></div>
           <label class="set-row"><span>Hold before ready</span>
             <select id="tmSetHold"><option value="0">None</option><option value="300">0.3 s</option><option value="550">0.55 s (Stackmat)</option><option value="1000">1 s</option></select></label>
           <label class="set-row"><span>Fingers to start (touch)</span>
@@ -5602,7 +5617,7 @@ function serializeSyncPayload(payload) {
 // ============================================================================
 const TM_DEFAULTS = {
   inspection: false, inspAlert: 'voice', holdMs: 300, touches: 1, runDisplay: '0.01', decimals: 2,
-  focus: true, scrView: '3d', wake: true, stackmat: false, smDevice: '', llPool: 'all', chartRange: 100
+  focus: true, scrView: '3d', wake: true, stackmat: false, smDevice: '', llPool: 'all', chartRange: 100, themeSnd: '1'
 };
 let tmSettings = { ...TM_DEFAULTS };
 try { Object.assign(tmSettings, JSON.parse(safeStorage.get('lll-timer-settings', '{}')) || {}); } catch (_) {}
@@ -6073,31 +6088,103 @@ function tmCancel() {
 }
 
 // --- inspection alerts ---------------------------------------------------------
+// In the Fubuki and Marin themes the 8 s and 12 s alerts get their own chime,
+// or a sound clip you've added to the theme; Classic keeps the plain voice or beep.
 let tmBeepCtx = null;
+function tmAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!tmBeepCtx && AC) tmBeepCtx = new AC();
+  if (tmBeepCtx && tmBeepCtx.state === 'suspended' && tmBeepCtx.resume) tmBeepCtx.resume().catch(() => {});
+  return tmBeepCtx;
+}
+function tmAlertTheme() {
+  const th = typeof currentTheme === 'string' ? currentTheme : 'classic';
+  return tmSettings.themeSnd !== '0' && (th === 'fubuki' || th === 'marin') ? th : null;
+}
 function tmPrimeAlerts() {
   try {
+    if (tmSettings.inspAlert === 'off') return;
     if (tmSettings.inspAlert === 'voice' && window.speechSynthesis) {
       const u = new SpeechSynthesisUtterance(' ');
       u.volume = 0;
       window.speechSynthesis.speak(u);
-    } else if (tmSettings.inspAlert === 'beep') {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC && !tmBeepCtx) tmBeepCtx = new AC();
-      if (tmBeepCtx && tmBeepCtx.state === 'suspended') tmBeepCtx.resume();
     }
+    if (tmSettings.inspAlert === 'beep' || tmAlertTheme() || (typeof artHasSounds === 'function' && artHasSounds())) tmAudio();
   } catch (_) {}
+}
+// One soft tone: a quick pitch drop at the start, then a ring-out.
+function tmTone(ctx, t, f, { type = 'sine', dur = 0.22, gain = 0.18, drop = 1, partial = 0 } = {}) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f * drop, t);
+  if (drop !== 1) o.frequency.exponentialRampToValueAtTime(f, t + 0.045);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(ctx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+  if (partial) tmTone(ctx, t, f * 2.01, { dur: dur * 0.6, gain: gain * partial });
+}
+// Fubuki: "kon kon" fox taps with an icy sparkle (her name means snowstorm).
+// Marin: a bright, poppy sparkle run.
+function tmThemeChime(th, sec) {
+  const ctx = tmAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime + 0.02;
+  const N = { B5: 987.8, Cs6: 1108.7, E6: 1318.5, Fs6: 1480, Gs6: 1661.2, A6: 1760, B6: 1975.5, C6: 1046.5, D6: 1174.7, G6: 1568, C7: 2093, D7: 2349.3, E7: 2637 };
+  if (th === 'fubuki') {
+    const notes = sec === 8 ? [N.E6, N.B5] : [N.B5, N.E6, N.Gs6];
+    const gap = sec === 8 ? 0.17 : 0.12;
+    notes.forEach((f, i) => tmTone(ctx, t + i * gap, f, { type: 'triangle', dur: 0.2, gain: 0.2, drop: 1.45, partial: 0.35 }));
+    const sparkles = sec === 8 ? 5 : 9;
+    for (let i = 0; i < sparkles; i++) {
+      tmTone(ctx, t + 0.05 + Math.random() * (sec === 8 ? 0.45 : 0.5), 2600 + Math.random() * 1900, { dur: 0.09, gain: 0.045 });
+    }
+  } else {
+    const run = sec === 8 ? [N.C6, N.E6, N.G6, N.C7] : [N.D6, N.Fs6, N.A6, N.D7, N.Fs6, N.A6, N.D7, N.E7 * 1.06];
+    const gap = sec === 8 ? 0.065 : 0.05;
+    run.forEach((f, i) => {
+      tmTone(ctx, t + i * gap, f, { dur: 0.26, gain: 0.14, partial: 0.25 });
+      tmTone(ctx, t + i * gap, f * 1.004, { type: 'square', dur: 0.05, gain: 0.018 });
+    });
+    // a little "pop" to finish
+    const end = t + run.length * gap;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(420, end);
+    o.frequency.exponentialRampToValueAtTime(sec === 8 ? 1300 : 1700, end + 0.07);
+    g.gain.setValueAtTime(0.0001, end);
+    g.gain.exponentialRampToValueAtTime(0.16, end + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, end + 0.12);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(end); o.stop(end + 0.14);
+  }
+}
+function tmPickVoice() {
+  const vs = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+  const en = vs.filter(v => /^en/i.test(v.lang));
+  return en.find(v => /female|samantha|zira|aria|jenny|susan|karen|moira|tessa|libby|sonia|google us english/i.test(v.name)) || en[0] || null;
+}
+function tmSay(text, pitch = 1) {
+  if (!window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.12;
+  u.pitch = pitch;
+  const v = tmPickVoice();
+  if (v) u.voice = v;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(u);
 }
 function tmAlert(sec) {
   try {
+    if (tmSettings.inspAlert === 'off') return;
+    // a sound clip the theme has for this moment comes first
+    if (typeof artPlaySoundSpot === 'function' && artPlaySoundSpot(sec === 8 ? 'insp8' : 'insp12')) return;
+    const th = tmAlertTheme();
+    if (th) { tmThemeChime(th, sec); return; }
     if (tmSettings.inspAlert === 'voice' && window.speechSynthesis) {
-      const u = new SpeechSynthesisUtterance(sec === 8 ? 'Eight seconds' : 'Twelve seconds');
-      u.rate = 1.15;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(u);
-    } else if (tmSettings.inspAlert !== 'off') {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!tmBeepCtx && AC) tmBeepCtx = new AC();
-      const ctx = tmBeepCtx;
+      tmSay(sec === 8 ? 'Eight seconds' : 'Twelve seconds');
+    } else {
+      const ctx = tmAudio();
       if (!ctx) return;
       const beeps = sec === 8 ? 1 : 2;
       for (let i = 0; i < beeps; i++) {
@@ -6111,6 +6198,13 @@ function tmAlert(sec) {
         o.start(t); o.stop(t + 0.15);
       }
     }
+  } catch (_) {}
+}
+// Past 15 s of inspection (+2): only if the theme has a clip for it.
+function tmAlertOver() {
+  try {
+    if (tmSettings.inspAlert === 'off') return;
+    if (typeof artPlaySoundSpot === 'function') artPlaySoundSpot('over15');
   } catch (_) {}
 }
 
@@ -6132,6 +6226,7 @@ function tmTick() {
     const el = now - tm.inspStart;
     if (el >= 8000 && tm.alerted < 8) { tm.alerted = 8; tmAlert(8); }
     if (el >= 12000 && tm.alerted < 12) { tm.alerted = 12; tmAlert(12); }
+    if (el >= 15000 && tm.alerted < 15) { tm.alerted = 15; tmAlertOver(); }
   }
   tmRenderTime(now);
   if (tmNeedsLoop()) tm.raf = requestAnimationFrame(tmTick);
@@ -6369,7 +6464,16 @@ function smOnPacket(p) {
   sm.polarity = p.polarity;
   const st = p.status;
   const moved = !!prev && p.ms > prev.ms;
-  const running = st !== 'S' && st !== 'I' && p.ms > 0 && (st === ' ' || moved);
+  const same = !!prev && p.ms === prev.ms;
+  sm.sameCount = same ? (sm.sameCount || 0) + 1 : 0;
+  // Timers report a stop in different ways: 'S', going straight back to 'I'
+  // with the time still showing, a hands status, or a running status whose
+  // time has frozen. A time that's still counting up is always running.
+  let running;
+  if (st === 'S' || p.ms === 0) running = false;
+  else if (moved) running = true;
+  else if (st === ' ') running = sm.sameCount < 3;
+  else running = false;
   if (running) {
     const est = now - p.ms;
     if (!sm.running) {
@@ -6391,14 +6495,14 @@ function smOnPacket(p) {
     tmEnsureLoop();
   } else {
     if (sm.running) { sm.running = false; }
-    if (sm.runSeen && p.ms > 0 && (st === 'S' || (prev && p.ms === prev.ms))) {
+    if (sm.runSeen && p.ms > 0 && (st === 'S' || st === 'I' || same)) {
       sm.runSeen = false;
       if (!(sm.owner === 'test' && rtFinish(p.ms))) tmAddSolve(p.ms, sm.penalty, 'sm');
       sm.owner = 'timer';
       sm.penalty = 0;
       tmRenderState();
     }
-    if (st === 'I' || p.ms === 0) sm.runSeen = false;
+    if (p.ms === 0) sm.runSeen = false;
   }
   if (!sm.wasLive || st !== prevStatus) {
     sm.wasLive = true;
@@ -6973,6 +7077,7 @@ function tmImportCsTimer(text) {
 function tmSyncSettingsUI() {
   $('tmSetInspection').value = tmSettings.inspection ? '1' : '0';
   $('tmSetAlert').value = tmSettings.inspAlert;
+  $('tmSetThemeSnd').value = tmSettings.themeSnd === '0' ? '0' : '1';
   $('tmSetHold').value = String(tmSettings.holdMs);
   $('tmSetTouches').value = String(tmSettings.touches);
   $('tmSetRun').value = tmSettings.runDisplay;
@@ -7119,6 +7224,9 @@ function tmInit() {
   const bindSel = (id, key, conv) => { $(id).onchange = e => { tmSettings[key] = conv(e.target.value); saveTmSettings(); tmRenderState(); tmRenderData(); }; };
   bindSel('tmSetInspection', 'inspection', v => v === '1');
   bindSel('tmSetAlert', 'inspAlert', v => v);
+  bindSel('tmSetThemeSnd', 'themeSnd', v => v);
+  $('tmTry8').onclick = () => { tmPrimeAlerts(); tmAlert(8); };
+  $('tmTry12').onclick = () => { tmPrimeAlerts(); tmAlert(12); };
   bindSel('tmSetHold', 'holdMs', v => Number(v));
   bindSel('tmSetTouches', 'touches', v => Number(v));
   bindSel('tmSetRun', 'runDisplay', v => v);
@@ -7230,10 +7338,10 @@ const ART_REACT_SPOTS = ['instant', 'hesitated', 'forgot', 'best', 'pb', 'summar
 // picture is known only by a fingerprint of its shapes (no image data):
 // cx/cy is the point kept in view, ax/ay where it sits in the spot, zoom
 // how far to crop in, rot a quarter-turn applied when the picture is added.
-const ART_PRESETS = /*ART_PRESETS*/{"marin":{"pics":{"jump":{"hash":"68e7a0f8857a4cd90eca4d999b241adc52f091f103b8626c48c640baa4e0e80fd3e7a7f04810bfbf120e27d97fac9df207fce007e001780ffe30ffff","ar":0.5623},"chibi":{"hash":"00e401782af05980e5514b91d7044e0cb518bb11242e039c23313e220c40000c27ef07fc8fe17c01200e044087b853a03a300cf8043b7fffff98f899","ar":1.0},"plush":{"hash":"00000000030006807e003c011c071808f021e061fa40fc03d86d30acf5b0f800fffedffff3c0fc00f00007c00f3008101fc030007ff01ffe3ffd86bf","ar":0.5627},"lookback":{"hash":"00000000000000000001e007000d806d60fbc06400d801a403c007800700000000000000000007f00ff00ff836383ffc0ffc0d6c09ac02cc04100070","ar":0.5627},"smile":{"hash":"ee9cc810b27146bb2c75536c3170aae13106e263a5860f012f8007635eba9ee0f60b4c39497970c43c02a008811f41f70e70bfe0f3c50047c05fdc89","ar":1.0},"pocky":{"hash":"0018211bc1b6027807660ca06542da04e460cb079d4d78a2f155a327444c00431219ff81c7c80e1ae0fbe31800051e3af0f5d7d57387000f0aec8dcc","ar":1.0},"wink":{"hash":"c44c28dc50b8c531606629c229917921d2486081c94d9c0e881b301640788f19dff817f098ac7e34c01d890818fa3f96a42d47c32006be7e7dbfcedb","ar":1.0},"shades":{"hash":"ca069c99a823320f932b224a6548569c05092a386f116ed279c9f26a6c6a9ffe1efc7ff8efc9e8ecd002ef16e78b102e058dbcf3d6dbe1ffecdc413e","ar":1.0},"fanwink":{"hash":"07905c517902e721c65f42ae4c6918b64be557cb659eaf367e3e1c2e798c1f97ef3a041aca3f3de5fc0db97cd1373edf2c624818bf911fec230671ff","ar":0.597},"cosplay":{"hash":"000000040008e04c7981f139710673a1ded7f9c701a003800a0020007000f000ff000fff30fe8fdb783fe73f48c711ffaf60ef017c1ffbff70ff0dff","ar":0.4502,"rot":90},"cheer":{"hash":"2c9079406341c143ab0726063409785138a3694194a76858d089a5a3578e0c140c2e8f96d7ebfa8f7e7d380338031e5b5e3a53f7f2e3430f0de314d8","ar":1}},"page":true,"spots":{"banner":[{"pic":"fanwink","cx":0.45,"cy":0.19,"bw":0.6}],"avatar":[{"pic":"smile","cx":0.5,"cy":0.4,"zoom":2.3}],"timer":[{"pic":"lookback","fit":"h","cx":0.45,"cy":0.52,"zoom":1.6,"ax":0.78,"ay":0.5,"o":0.62}],"page":[{"pic":"plush","cx":0.5,"cy":0.55,"o":0.24,"blur":true}],"instant":[{"pic":"wink","cx":0.48,"cy":0.45,"zoom":1.35}],"hesitated":[{"pic":"pocky","cx":0.4,"cy":0.47,"zoom":1.25}],"forgot":[{"pic":"chibi","cx":0.5,"cy":0.45,"zoom":1.3}],"best":[{"pic":"shades","cx":0.5,"cy":0.38,"zoom":1.3},{"pic":"jump","cx":0.47,"cy":0.2,"zoom":1.6}],"summary":[{"pic":"cosplay","cx":0.45,"cy":0.5}],"pb":[{"pic":"cheer","cx":0.47,"cy":0.44,"zoom":1.1}]}},"fubuki":{"pics":{"foxhands":{"hash":"80e109c35906660c4a1a9a333a6ad4e321974b5e8579899b071b271026307ff82fc01e487b5c4deef706f8d63fe800400b18f4beae6c0f2402323014","ar":0.6158},"callme":{"hash":"aa899c921dd4533c15d04de09bc317866f84de223c635874bb41666cc473f0000180ec003800dbdf1bfbfbff433e040046640fbc39f21def02181010","ar":0.9097},"confetti":{"hash":"285284de24bc58fcc549ba9731a4f2c8c501d88493c30eda45a2096c18f1f9d7f0c631003e7a8ef80f7d30ff7106f8061e990e3c77e8dbec8fff0c30","ar":1.0},"eyes":{"hash":"f809002402047045e009e005cc0b707406a345c7882e24fe19383a308026e00bc3f877c4a8ff94e0800f00303ac30cfe90f8c367311c5e409701c0cf","ar":0.7365},"chibigrid":{"hash":"224444888911122224444888c193288a0b2328e471dc629824318b291a63000000000000ffff000000c103384001880a3fff01f004e0031fff581ff8","ar":0.4617},"stare":{"hash":"001e015d80b880a6934a249257462c3267408e12d407e00f000383000003fe300000000034982c92f7a75bfd89f9fee7f9df0000000000000780e007","ar":0.4598},"peace":{"hash":"1320c940c28093094a0bb41368e7711ec23d82f644f18ecf066d09c8739033788e3cc9bce6543fe231fde53ccffc9f7c0ec22118701c88f4f3d02700","ar":0.8009},"crown":{"hash":"03009b01936213c4630047034e072c0c781b7016e035606684d9029a1fe1b37f8007f00ffbdfe7e7e6c7c3270010fcc8db305bf007f0146c7c9e8260","ar":1.0},"deskpeace":{"hash":"81bdc1f0e2b8c97cb2dc6db09f310fe6a3498a932e393c3642c884d50d9202008601e0ff31fe0830f90917fd43f84230fc07e0d0883e8f6f3c05ffff","ar":0.8101}},"page":true,"spots":{"banner":[{"pic":"peace","cx":0.5,"cy":0.4,"bw":0.6,"m":{"cy":0.3}}],"avatar":[{"pic":"confetti","cx":0.5,"cy":0.48,"zoom":2.0}],"timer":[{"pic":"crown","fit":"h","cx":0.55,"cy":0.5,"zoom":1,"ax":0.78,"ay":0.5,"o":0.55}],"page":[{"pic":"chibigrid","cx":0.5,"cy":0.2,"o":0.14}],"instant":[{"pic":"foxhands","cx":0.42,"cy":0.4,"zoom":1.6}],"hesitated":[{"pic":"callme","cx":0.48,"cy":0.5,"zoom":1.2}],"forgot":[{"pic":"stare","cx":0.5,"cy":0.66,"zoom":1.2}],"best":[{"pic":"chibigrid","cx":0.62,"cy":0.74,"zoom":1.1}],"summary":[{"pic":"eyes","cx":0.47,"cy":0.28}],"pb":[{"pic":"deskpeace","cx":0.62,"cy":0.45,"zoom":1.15}]}}};
+const ART_PRESETS = /*ART_PRESETS*/{"marin":{"pics":{"jump":{"hash":"68e7a0f8857a4cd90eca4d999b241adc52f091f103b8626c48c640baa4e0e80fd3e7a7f04810bfbf120e27d97fac9df207fce007e001780ffe30ffff","ar":0.5623},"chibi":{"hash":"00e401782af05980e5514b91d7044e0cb518bb11242e039c23313e220c40000c27ef07fc8fe17c01200e044087b853a03a300cf8043b7fffff98f899","ar":1.0},"plush":{"hash":"00000000030006807e003c011c071808f021e061fa40fc03d86d30acf5b0f800fffedffff3c0fc00f00007c00f3008101fc030007ff01ffe3ffd86bf","ar":0.5627},"lookback":{"hash":"00000000000000000001e007000d806d60fbc06400d801a403c007800700000000000000000007f00ff00ff836383ffc0ffc0d6c09ac02cc04100070","ar":0.5627},"smile":{"hash":"ee9cc810b27146bb2c75536c3170aae13106e263a5860f012f8007635eba9ee0f60b4c39497970c43c02a008811f41f70e70bfe0f3c50047c05fdc89","ar":1.0},"pocky":{"hash":"0018211bc1b6027807660ca06542da04e460cb079d4d78a2f155a327444c00431219ff81c7c80e1ae0fbe31800051e3af0f5d7d57387000f0aec8dcc","ar":1.0},"wink":{"hash":"c44c28dc50b8c531606629c229917921d2486081c94d9c0e881b301640788f19dff817f098ac7e34c01d890818fa3f96a42d47c32006be7e7dbfcedb","ar":1.0},"shades":{"hash":"ca069c99a823320f932b224a6548569c05092a386f116ed279c9f26a6c6a9ffe1efc7ff8efc9e8ecd002ef16e78b102e058dbcf3d6dbe1ffecdc413e","ar":1.0},"fanwink":{"hash":"07905c517902e721c65f42ae4c6918b64be557cb659eaf367e3e1c2e798c1f97ef3a041aca3f3de5fc0db97cd1373edf2c624818bf911fec230671ff","ar":0.597},"cosplay":{"hash":"000000040008e04c7981f139710673a1ded7f9c701a003800a0020007000f000ff000fff30fe8fdb783fe73f48c711ffaf60ef017c1ffbff70ff0dff","ar":0.4502,"rot":90},"cheer":{"hash":"2c9079406341c143ab0726063409785138a3694194a76858d089a5a3578e0c140c2e8f96d7ebfa8f7e7d380338031e5b5e3a53f7f2e3430f0de314d8","ar":1}},"page":true,"spots":{"banner":[{"pic":"fanwink","cx":0.45,"cy":0.19,"bw":0.6}],"avatar":[{"pic":"smile","cx":0.5,"cy":0.4,"zoom":2.3}],"timer":[{"pic":"lookback","fit":"h","cx":0.45,"cy":0.52,"zoom":1.6,"ax":0.78,"ay":0.5,"o":0.62}],"page":[{"pic":"plush","cx":0.5,"cy":0.55,"o":0.24,"blur":true}],"instant":[{"pic":"wink","cx":0.48,"cy":0.45,"zoom":1.35}],"hesitated":[{"pic":"pocky","cx":0.4,"cy":0.47,"zoom":1.25}],"forgot":[{"pic":"chibi","cx":0.5,"cy":0.45,"zoom":1.3}],"best":[{"pic":"shades","cx":0.5,"cy":0.38,"zoom":1.3},{"pic":"jump","cx":0.47,"cy":0.2,"zoom":1.6}],"summary":[{"pic":"cosplay","cx":0.45,"cy":0.5}],"pb":[{"pic":"cheer","cx":0.47,"cy":0.44,"zoom":1.1}]}},"fubuki":{"pics":{"foxhands":{"hash":"80e109c35906660c4a1a9a333a6ad4e321974b5e8579899b071b271026307ff82fc01e487b5c4deef706f8d63fe800400b18f4beae6c0f2402323014","ar":0.6158},"callme":{"hash":"aa899c921dd4533c15d04de09bc317866f84de223c635874bb41666cc473f0000180ec003800dbdf1bfbfbff433e040046640fbc39f21def02181010","ar":0.9097},"confetti":{"hash":"285284de24bc58fcc549ba9731a4f2c8c501d88493c30eda45a2096c18f1f9d7f0c631003e7a8ef80f7d30ff7106f8061e990e3c77e8dbec8fff0c30","ar":1.0},"eyes":{"hash":"f809002402047045e009e005cc0b707406a345c7882e24fe19383a308026e00bc3f877c4a8ff94e0800f00303ac30cfe90f8c367311c5e409701c0cf","ar":0.7365},"chibigrid":{"hash":"224444888911122224444888c193288a0b2328e471dc629824318b291a63000000000000ffff000000c103384001880a3fff01f004e0031fff581ff8","ar":0.4617},"stare":{"hash":"001e015d80b880a6934a249257462c3267408e12d407e00f000383000003fe300000000034982c92f7a75bfd89f9fee7f9df0000000000000780e007","ar":0.4598},"peace":{"hash":"1320c940c28093094a0bb41368e7711ec23d82f644f18ecf066d09c8739033788e3cc9bce6543fe231fde53ccffc9f7c0ec22118701c88f4f3d02700","ar":0.8009},"crown":{"hash":"03009b01936213c4630047034e072c0c781b7016e035606684d9029a1fe1b37f8007f00ffbdfe7e7e6c7c3270010fcc8db305bf007f0146c7c9e8260","ar":1.0},"deskpeace":{"hash":"81bdc1f0e2b8c97cb2dc6db09f310fe6a3498a932e393c3642c884d50d9202008601e0ff31fe0830f90917fd43f84230fc07e0d0883e8f6f3c05ffff","ar":0.8101}},"page":true,"spots":{"banner":[{"pic":"peace","cx":0.5,"cy":0.4,"bw":0.6,"m":{"cy":0.3}}],"avatar":[{"pic":"confetti","cx":0.5,"cy":0.48,"zoom":2.0}],"timer":[{"pic":"crown","fit":"h","cx":0.55,"cy":0.5,"zoom":1,"ax":0.78,"ay":0.5,"o":0.55}],"page":[{"pic":"chibigrid","cx":0.5,"cy":0.2,"o":0.14}],"instant":[{"pic":"foxhands","cx":0.42,"cy":0.4,"zoom":1.6}],"hesitated":[{"pic":"callme","cx":0.48,"cy":0.5,"zoom":1.2}],"forgot":[{"pic":"stare","cx":0.5,"cy":0.66,"zoom":1.2}],"best":[{"pic":"chibigrid","cx":0.62,"cy":0.74,"zoom":1.1}],"summary":[{"pic":"eyes","cx":0.47,"cy":0.28}],"pb":[{"pic":"deskpeace","cx":0.62,"cy":0.45,"zoom":1.15}]},"sounds":{"yabe":{"sha":"1de2ed593e95ebcea0fbc4bb35f23d58b13bd4ccc7bb1fa7d21725d24a2af310","spot":"insp12","name":"Yabe"}}}};
 
 let currentTheme = THEMES[safeStorage.get('lll-theme', 'classic')] ? safeStorage.get('lll-theme', 'classic') : 'classic';
-const art = { theme: null, cfg: null, pics: new Map(), urls: new Map(), ro: null, toastTimer: 0 };
+const art = { theme: null, cfg: null, pics: new Map(), snds: new Map(), sndBufs: new Map(), urls: new Map(), ro: null, toastTimer: 0 };
 
 // ---------- storage ----------
 function artDb() {
@@ -7258,11 +7366,11 @@ const artGet = key => artTx('readonly', st => st.get(key));
 const artPut = (key, val) => artTx('readwrite', st => st.put(val, key));
 const artDel = key => artTx('readwrite', st => st.delete(key));
 
-function artEmptyCfg() { return { pics: [], spots: {}, opts: {} }; }
+function artEmptyCfg() { return { pics: [], snds: [], spots: {}, sndSpots: {}, opts: {} }; }
 async function artLoadCfg(theme) {
   let cfg = null;
   try { cfg = await artGet('cfg:' + theme); } catch (_) { cfg = null; }
-  if (cfg) return { ...artEmptyCfg(), ...cfg, opts: { ...(cfg.opts || {}) }, spots: { ...(cfg.spots || {}) } };
+  if (cfg) return { ...artEmptyCfg(), ...cfg, snds: [...(cfg.snds || [])], opts: { ...(cfg.opts || {}) }, spots: { ...(cfg.spots || {}) }, sndSpots: { ...(cfg.sndSpots || {}) } };
   // One-picture themes from the earlier version become a set of one.
   let old = null;
   try { old = await artGet(theme); } catch (_) { old = null; }
@@ -7705,8 +7813,18 @@ async function loadThemeArt(theme) {
     try { p = await artGet('pic:' + id); } catch (_) { p = null; }
     if (p && p.buf) pics.set(id, p);
   }
+  const snds = new Map();
+  for (const id of cfg.snds || []) {
+    let p = null;
+    try { p = await artGet('pic:' + id); } catch (_) { p = null; }
+    if (p && p.buf) snds.set(id, p);
+  }
   if (theme !== currentTheme) return;
   cfg.pics = cfg.pics.filter(id => pics.has(id));
+  cfg.snds = (cfg.snds || []).filter(id => snds.has(id));
+  art.snds = snds;
+  art.sndBufs = new Map();
+  artDecodeSounds();
   art.urls.forEach(u => URL.revokeObjectURL(u));
   art.urls.clear();
   art.theme = theme;
@@ -7748,6 +7866,7 @@ function artReactIn(host, spot) {
   host.classList.add('with-react');
 }
 function artForgotReact() {
+  artPlaySoundSpot('forgot');
   const box = $('tRevealReact');
   if (!box) return;
   box.innerHTML = '';
@@ -7820,6 +7939,7 @@ function artPbShow(title, sub, solveId) {
   stage.classList.add('pb-on');
   artPlace(el, r.pic, r.view);
   artConfetti(stage);
+  artPlaySoundSpot('pb');
   return true;
 }
 function artPbEnd() {
@@ -7944,6 +8064,205 @@ async function artRemovePic(id) {
   applyArtLayout();
 }
 
+
+// ---------- sounds ----------
+// Short clips you add to a theme, for the inspection alerts, the PB
+// celebration and Forgot. Kept and synced the same way as the pictures.
+const SND_SPOTS = [
+  { key: 'insp8', label: '8 seconds', desc: 'Inspection alert' },
+  { key: 'insp12', label: '12 seconds', desc: 'Inspection alert' },
+  { key: 'over15', label: '15 seconds', desc: 'Inspection ran over (+2)' },
+  { key: 'pb', label: 'New PB', desc: 'With the PB celebration on the timer' },
+  { key: 'forgot', label: 'Forgot', desc: 'Recall test, when you rate Forgot' }
+];
+const SND_FILL_ORDER = ['insp12', 'insp8', 'over15', 'pb', 'forgot'];
+function artHasSounds() { return art.snds.size > 0 && tmSettings.themeSnd !== '0'; }
+// What a spot plays: a sound record, 'default' (chime, voice or beep), or null.
+function artSoundFor(spot) {
+  const v = art.cfg && art.cfg.sndSpots ? art.cfg.sndSpots[spot] : undefined;
+  if (v === 'none') return null;
+  if (v && art.snds.has(v)) return art.snds.get(v);
+  return 'default';
+}
+async function artDecodeSounds() {
+  const ctx = typeof tmAudio === 'function' ? tmAudio() : null;
+  if (!ctx) return;
+  for (const [id, rec] of art.snds) {
+    if (art.sndBufs.has(id)) continue;
+    try {
+      const ab = await ctx.decodeAudioData(rec.buf.slice(0));
+      // skip the quiet lead-in so the sound starts right on time, and even out the volume
+      const ch = ab.getChannelData(0);
+      let peak = 0;
+      for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+      const win = Math.max(1, Math.round(ab.sampleRate * 0.01));
+      let start = 0;
+      for (let i = 0; i + win < ch.length; i += win) {
+        let e = 0;
+        for (let j = i; j < i + win; j++) e = Math.max(e, Math.abs(ch[j]));
+        if (e > peak * 0.18) { start = Math.max(0, i - win * 2); break; }
+      }
+      art.sndBufs.set(id, { buf: ab, offset: start / ab.sampleRate, gain: peak > 0 ? Math.min(3, 0.85 / peak) : 1 });
+    } catch (_) {}
+  }
+}
+function artPlayClip(rec) {
+  const ctx = typeof tmAudio === 'function' ? tmAudio() : null;
+  if (!ctx || !rec) return false;
+  const d = art.sndBufs.get(rec.id);
+  if (!d) { artDecodeSounds().then(() => { const dd = art.sndBufs.get(rec.id); if (dd) artStartClip(ctx, dd); }); return true; }
+  artStartClip(ctx, d);
+  return true;
+}
+function artStartClip(ctx, d) {
+  const src = ctx.createBufferSource(), g = ctx.createGain();
+  src.buffer = d.buf;
+  g.gain.value = d.gain;
+  src.connect(g); g.connect(ctx.destination);
+  src.start(ctx.currentTime + 0.01, d.offset);
+}
+// Plays the clip set for a spot. True when a clip played.
+function artPlaySoundSpot(spot) {
+  if (tmSettings.themeSnd === '0') return false;
+  const r = artSoundFor(spot);
+  if (!r || r === 'default') return false;
+  return artPlayClip(r);
+}
+async function artSha(buf) {
+  try {
+    const d = await crypto.subtle.digest('SHA-256', buf);
+    return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+  } catch (_) { return ''; }
+}
+function artSoundPreset(sha) {
+  for (const [theme, p] of Object.entries(ART_PRESETS)) {
+    for (const [key, snd] of Object.entries(p.sounds || {})) if (sha && snd.sha === sha) return { theme, key, snd };
+  }
+  return null;
+}
+async function artAddSounds(files) {
+  const counts = {};
+  const notes = [];
+  const cfgs = {};
+  const getCfg = async th => (cfgs[th] = cfgs[th] || (th === art.theme ? art.cfg : await artLoadCfg(th)));
+  for (const file of files) {
+    try {
+      if (file.size > 700000) { notes.push(`"${file.name}" is too big. Use a clip of a few seconds (under 700 KB).`); continue; }
+      const buf = await file.arrayBuffer();
+      const ctx = tmAudio();
+      let dur = 0;
+      try { dur = (await ctx.decodeAudioData(buf.slice(0))).duration; } catch (_) { notes.push(`"${file.name}" couldn't be played as a sound.`); continue; }
+      if (dur > 6) { notes.push(`"${file.name}" is ${dur.toFixed(1)} s long. Use a clip of 6 seconds or less.`); continue; }
+      const sha = await artSha(buf);
+      const m = artSoundPreset(sha);
+      const lower = (file.name || '').toLowerCase();
+      const theme = m ? m.theme : (/fubuki/.test(lower) ? 'fubuki' : (/marin/.test(lower) ? 'marin' : currentTheme));
+      const cfg = await getCfg(theme);
+      cfg.snds = cfg.snds || [];
+      cfg.sndSpots = cfg.sndSpots || {};
+      let dup = false;
+      for (const id of cfg.snds) {
+        const p = theme === art.theme ? art.snds.get(id) : await artGet('pic:' + id);
+        if (p && sha && p.sha === sha) { dup = true; break; }
+      }
+      if (dup) { notes.push(`"${file.name}" is already in ${THEMES[theme].name}.`); continue; }
+      const id = 's' + tmNewId();
+      const name = m && m.snd.name ? m.snd.name : (file.name || 'Sound').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 40) || 'Sound';
+      const rec = { id, kind: 'sound', theme, preset: m ? m.key : null, name, buf, type: file.type || 'audio/mpeg', dur, sha, added: Date.now(), u: Date.now() };
+      await artPut('pic:' + id, rec);
+      cfg.snds.push(id);
+      // the set-up spot for a known clip, otherwise the first spot still free
+      const target = m ? m.snd.spot : SND_FILL_ORDER.find(k => !cfg.sndSpots[k]);
+      if (target && (!cfg.sndSpots[target] || m)) cfg.sndSpots[target] = id;
+      if (theme === art.theme) art.snds.set(id, rec);
+      counts[theme] = (counts[theme] || 0) + 1;
+    } catch (err) {
+      notes.push(err && err.message ? err.message : String(err));
+    }
+  }
+  for (const [th, cfg] of Object.entries(cfgs)) {
+    cfg.u = Date.now();
+    try { await artPut('cfg:' + th, cfg); } catch (_) {}
+  }
+  artDecodeSounds();
+  if (Object.keys(counts).length) artSyncSoon();
+  const parts = Object.entries(counts).map(([th, n]) => `${n === 1 ? 'a sound' : n + ' sounds'} to ${THEMES[th].name}`);
+  let msg = parts.length ? `Added ${parts.join(' and ')}.` : '';
+  if (Object.keys(counts).some(th => th !== currentTheme)) msg += ' Switch to that theme to hear it.';
+  return [msg, ...notes].filter(Boolean).join(' ');
+}
+async function artRemoveSound(id) {
+  try { await artDel('pic:' + id); } catch (_) {}
+  await artTombstone([id]);
+  art.snds.delete(id);
+  art.sndBufs.delete(id);
+  art.cfg.snds = (art.cfg.snds || []).filter(x => x !== id);
+  for (const [k, v] of Object.entries(art.cfg.sndSpots || {})) if (v === id) delete art.cfg.sndSpots[k];
+  await artSaveCfg();
+}
+function artSoundsBox() {
+  const cfg = art.cfg || artEmptyCfg();
+  const list = (cfg.snds || []).map(id => art.snds.get(id)).filter(Boolean);
+  const isChar = currentTheme === 'fubuki' || currentTheme === 'marin';
+  const rows = SND_SPOTS.map(sp => {
+    const cur = (cfg.sndSpots || {})[sp.key];
+    const dflt = ['insp8', 'insp12'].includes(sp.key) ? (isChar ? 'Theme chime' : 'Voice or beep (timer setting)') : 'Nothing';
+    const opts = [`<option value="" ${!cur ? 'selected' : ''}>${dflt}</option>`];
+    if (['insp8', 'insp12'].includes(sp.key)) opts.push(`<option value="none" ${cur === 'none' ? 'selected' : ''}>Nothing</option>`);
+    list.forEach(r => opts.push(`<option value="${r.id}" ${cur === r.id ? 'selected' : ''}>${escapeHtml(r.name)}</option>`));
+    return `<div class="snd-row"><span class="snd-txt"><b>${escapeHtml(sp.label)}</b><span>${escapeHtml(sp.desc)}</span></span>
+      <select data-snd-spot="${sp.key}" aria-label="Sound for ${escapeHtml(sp.label)}">${opts.join('')}</select>
+      <button type="button" class="sm" data-snd-play="${sp.key}">Play</button></div>`;
+  }).join('');
+  const chips = list.map(r => `<span class="snd-chip"><span>${escapeHtml(r.name)} <i>${r.dur ? r.dur.toFixed(1) + ' s' : ''}</i></span><button type="button" class="sm" data-snd-remove="${r.id}" aria-label="Remove ${escapeHtml(r.name)}">Remove</button></span>`).join('');
+  return `<div class="art-box">
+    <div class="art-head"><b>Sounds for ${escapeHtml(THEMES[currentTheme].name)}</b><button type="button" class="sm blue" id="sndAdd">Add sounds</button></div>
+    <div class="small">Short clips of a few seconds for the timer and the Recall test. Like the pictures, they stay on your devices and sync through your Gist, never in the page itself.</div>
+    <div class="snd-list">${rows}</div>
+    ${chips ? `<div class="snd-chips">${chips}</div>` : ''}
+    <input type="file" id="sndFile" accept="audio/*,.mp3,.m4a,.wav,.ogg" multiple class="hidden">
+    <div class="small" id="sndMsg" role="status"></div>
+  </div>`;
+}
+function artBindSoundsBox() {
+  const body = $('tmModalBody');
+  if (!$('sndAdd')) return;
+  $('sndAdd').onclick = () => { tmAudio(); $('sndFile').click(); };
+  $('sndFile').onchange = async e => {
+    const files = [...(e.target.files || [])];
+    if (!files.length) return;
+    $('sndMsg').textContent = 'Adding…';
+    const msg = await artAddSounds(files);
+    openThemePanel();
+    $('sndMsg').textContent = msg;
+    const box = $('sndMsg');
+    if (box) box.scrollIntoView({ block: 'nearest' });
+  };
+  body.querySelectorAll('[data-snd-spot]').forEach(sel => {
+    sel.onchange = async () => {
+      art.cfg.sndSpots = art.cfg.sndSpots || {};
+      if (sel.value) art.cfg.sndSpots[sel.dataset.sndSpot] = sel.value; else delete art.cfg.sndSpots[sel.dataset.sndSpot];
+      await artSaveCfg();
+    };
+  });
+  body.querySelectorAll('[data-snd-play]').forEach(b => {
+    b.onclick = () => {
+      const spot = b.dataset.sndPlay;
+      const r = artSoundFor(spot);
+      if (r && r !== 'default') { artPlayClip(r); return; }
+      if (r === 'default' && (spot === 'insp8' || spot === 'insp12')) {
+        const th = tmAlertTheme();
+        if (th) tmThemeChime(th, spot === 'insp8' ? 8 : 12);
+        else if (tmSettings.inspAlert === 'voice') tmSay(spot === 'insp8' ? 'Eight seconds' : 'Twelve seconds');
+        else tmAlert(spot === 'insp8' ? 8 : 12);
+      }
+    };
+  });
+  body.querySelectorAll('[data-snd-remove]').forEach(b => {
+    b.onclick = async () => { await artRemoveSound(b.dataset.sndRemove); openThemePanel(); };
+  });
+}
+
 // ---------- the Theme panel ----------
 function artPicName(pic) {
   const i = art.cfg.pics.indexOf(pic.id);
@@ -8004,7 +8323,9 @@ function openThemePanel(sub) {
       ${n ? '<div class="controls"><button type="button" class="sm danger" id="artRemoveAll">Remove all pictures</button></div>' : ''}
       <input type="file" id="artFile" accept="image/*" multiple class="hidden">
       <div class="small" id="artMsg" role="status"></div>
-    </div>`, [{ label: 'Done', cls: 'primary', onClick: () => true }]);
+    </div>
+    ${artSoundsBox()}`, [{ label: 'Done', cls: 'primary', onClick: () => true }]);
+  artBindSoundsBox();
   const body = $('tmModalBody');
   body.querySelectorAll('[data-theme-key]').forEach(b => {
     b.onclick = async () => { await applyTheme(b.dataset.themeKey); openThemePanel(); };
@@ -8037,7 +8358,7 @@ function openThemePanel(sub) {
     showConfirm('Remove all pictures?', `The ${n} picture${n > 1 ? 's' : ''} for ${THEMES[currentTheme].name} will be removed from this device. The theme's colours stay.`, async () => {
       for (const id of [...art.cfg.pics]) { try { await artDel('pic:' + id); } catch (_) {} }
       await artTombstone([...art.cfg.pics]);
-      art.cfg = artEmptyCfg();
+      art.cfg = { ...artEmptyCfg(), snds: art.cfg.snds || [], sndSpots: art.cfg.sndSpots || {}, opts: art.cfg.opts || {} };
       art.pics.clear();
       art.urls.forEach(u => URL.revokeObjectURL(u));
       art.urls.clear();
@@ -8210,6 +8531,7 @@ function artBufFromB64(b64) {
 }
 // A Gist file over 1 MB isn't sent back whole, so big pictures are re-saved smaller for the upload.
 async function artUploadData(pic) {
+  if (pic.kind === 'sound') return `data:${pic.type || 'audio/mpeg'};base64,${artB64FromBuf(pic.buf)}`;
   let buf = pic.buf, type = pic.type || 'image/jpeg';
   if (buf.byteLength * 1.37 > 900000) {
     const url = URL.createObjectURL(new Blob([buf], { type }));
@@ -8260,11 +8582,15 @@ async function artLocalManifest() {
   try { m.store = (await artGet('sync:store')) || ''; } catch (_) {}
   for (const th of Object.keys(THEMES)) {
     const cfg = th === art.theme && art.cfg ? art.cfg : await artLoadCfg(th);
-    m.themes[th] = { pics: [...cfg.pics], spots: cfg.spots || {}, opts: cfg.opts || {}, u: cfg.u || 0 };
-    for (const id of cfg.pics) {
-      let p = th === art.theme ? art.pics.get(id) : null;
+    m.themes[th] = { pics: [...cfg.pics], snds: [...(cfg.snds || [])], spots: cfg.spots || {}, sndSpots: cfg.sndSpots || {}, opts: cfg.opts || {}, u: cfg.u || 0 };
+    for (const id of [...cfg.pics, ...(cfg.snds || [])]) {
+      let p = th === art.theme ? (art.pics.get(id) || art.snds.get(id)) : null;
       if (!p) { try { p = await artGet('pic:' + id); } catch (_) { p = null; } }
       if (!p || !p.buf) continue;
+      if (p.kind === 'sound') {
+        m.pics[id] = { kind: 'sound', theme: th, preset: p.preset || null, name: p.name || 'Sound', type: p.type || 'audio/mpeg', dur: p.dur || 0, sha: p.sha || '', added: p.added || 0, u: p.u || p.added || 0 };
+        continue;
+      }
       m.pics[id] = { theme: th, preset: p.preset || null, hash: p.hash || '', w: p.w, h: p.h, type: p.type || 'image/jpeg',
         palette: p.palette || null, focus: p.focus || null, credit: p.credit || '', link: p.link || '', added: p.added || 0, u: p.u || p.added || 0 };
     }
@@ -8288,8 +8614,8 @@ function artMergeManifests(a, b) {
     if (remap[id]) continue;
     for (let j = i + 1; j < list.length; j++) {
       const [id2, q] = list[j];
-      if (remap[id2] || q.theme !== p.theme) continue;
-      const same = (p.preset && p.preset === q.preset) || artHashDist(p.hash, q.hash) <= 40;
+      if (remap[id2] || q.theme !== p.theme || (p.kind || 'pic') !== (q.kind || 'pic')) continue;
+      const same = (p.preset && p.preset === q.preset) || (p.kind === 'sound' ? !!p.sha && p.sha === q.sha : artHashDist(p.hash, q.hash) <= 40);
       if (same) { remap[id2] = id; out.deleted[id2] = Date.now(); delete out.pics[id2]; }
     }
   }
@@ -8297,14 +8623,21 @@ function artMergeManifests(a, b) {
   for (const th of Object.keys(THEMES)) {
     const ta = (a.themes || {})[th], tb = (b.themes || {})[th];
     const win = !ta ? tb : (!tb ? ta : ((tb.u || 0) > (ta.u || 0) ? tb : ta));
-    const base = win ? JSON.parse(JSON.stringify(win)) : { pics: [], spots: {}, opts: {}, u: 0 };
-    const order = [];
-    for (const id of [...(base.pics || []), ...((ta && ta.pics) || []), ...((tb && tb.pics) || [])].map(fix)) {
-      if (out.pics[id] && out.pics[id].theme === th && !order.includes(id)) order.push(id);
-    }
-    for (const [id, p] of Object.entries(out.pics)) if (p.theme === th && !order.includes(id)) order.push(id);
-    base.pics = order;
+    const base = win ? JSON.parse(JSON.stringify(win)) : { pics: [], snds: [], spots: {}, sndSpots: {}, opts: {}, u: 0 };
+    const listFor = (key, isSnd) => {
+      const order = [];
+      for (const id of [...(base[key] || []), ...((ta && ta[key]) || []), ...((tb && tb[key]) || [])].map(fix)) {
+        const p = out.pics[id];
+        if (p && p.theme === th && (p.kind === 'sound') === isSnd && !order.includes(id)) order.push(id);
+      }
+      for (const [id, p] of Object.entries(out.pics)) if (p.theme === th && (p.kind === 'sound') === isSnd && !order.includes(id)) order.push(id);
+      return order;
+    };
+    base.pics = listFor('pics', false);
+    base.snds = listFor('snds', true);
     for (const v of Object.values(base.spots || {})) if (v && v.pic) v.pic = fix(v.pic);
+    base.sndSpots = base.sndSpots || {};
+    for (const [k, v] of Object.entries(base.sndSpots)) if (v && v !== 'none') base.sndSpots[k] = fix(v);
     out.themes[th] = base;
   }
   // tombstones older than 90 days are no longer needed
@@ -8336,7 +8669,7 @@ async function artSyncRun() {
     const mf = files[ART_MANIFEST];
     if (mf) { try { remote = JSON.parse(await artFileText(mf)) || remote; } catch (_) {} }
     const local = await artLocalManifest();
-    if (!mf && !Object.keys(local.pics).length) { artSyncSet('done', 'No pictures to sync yet.'); return; }
+    if (!mf && !Object.keys(local.pics).length) { artSyncSet('done', 'Nothing to sync yet.'); return; }
     const merged = artMergeManifests(local, remote);
     // 2. where the pictures live
     if (!merged.store && Object.keys(merged.pics).length) {
@@ -8384,8 +8717,13 @@ async function artSyncRun() {
         const text = await artFileText((store.files || {})[`pic-${id}.txt`]);
         const mm = /^data:([^;]+);base64,(.+)$/s.exec(text.trim());
         if (!mm) { delete merged.pics[id]; continue; }
-        await artPut('pic:' + id, { id, theme: meta.theme, preset: meta.preset, hash: meta.hash, buf: artBufFromB64(mm[2]), type: mm[1],
-          w: meta.w, h: meta.h, palette: meta.palette, focus: meta.focus, credit: meta.credit, link: meta.link, added: meta.added, u: meta.u });
+        if (meta.kind === 'sound') {
+          await artPut('pic:' + id, { id, kind: 'sound', theme: meta.theme, preset: meta.preset, name: meta.name, buf: artBufFromB64(mm[2]), type: mm[1],
+            dur: meta.dur, sha: meta.sha, added: meta.added, u: meta.u });
+        } else {
+          await artPut('pic:' + id, { id, theme: meta.theme, preset: meta.preset, hash: meta.hash, buf: artBufFromB64(mm[2]), type: mm[1],
+            w: meta.w, h: meta.h, palette: meta.palette, focus: meta.focus, credit: meta.credit, link: meta.link, added: meta.added, u: meta.u });
+        }
         n++;
         artSyncSet('syncing', `Downloading pictures… ${n} of ${toDown.length}`);
       }
@@ -8399,7 +8737,8 @@ async function artSyncRun() {
     for (const id of Object.keys(merged.deleted)) if (local.pics[id]) { try { await artDel('pic:' + id); } catch (_) {} }
     for (const [th, t] of Object.entries(merged.themes)) {
       const keep = t.pics.filter(id => merged.pics[id]);
-      await artPut('cfg:' + th, { pics: keep, spots: t.spots || {}, opts: t.opts || {}, u: t.u || 0 });
+      const keepS = (t.snds || []).filter(id => merged.pics[id]);
+      await artPut('cfg:' + th, { pics: keep, snds: keepS, spots: t.spots || {}, sndSpots: t.sndSpots || {}, opts: t.opts || {}, u: t.u || 0 });
     }
     try { await artPut('sync:deleted', merged.deleted); } catch (_) {}
     // 6. save the list back to the progress Gist if anything changed
@@ -8415,8 +8754,12 @@ async function artSyncRun() {
       await loadThemeArt(currentTheme);
       if (!$('tmModal').classList.contains('hidden') && $('artSyncLine')) openThemePanel();
     }
-    const total = Object.keys(merged.pics).length;
-    artSyncSet('done', total ? `${total} picture${total > 1 ? 's' : ''} synced with your other devices.` : 'Pictures are synced.');
+    const nPic = Object.values(merged.pics).filter(p => p.kind !== 'sound').length;
+    const nSnd = Object.values(merged.pics).length - nPic;
+    const bits = [];
+    if (nPic) bits.push(`${nPic} picture${nPic > 1 ? 's' : ''}`);
+    if (nSnd) bits.push(`${nSnd} sound${nSnd > 1 ? 's' : ''}`);
+    artSyncSet('done', bits.length ? `${bits.join(' and ')} synced with your other devices.` : 'Pictures are synced.');
   } catch (err) {
     artSyncSet('error', `Pictures couldn't sync: ${err && err.message ? err.message : err}`);
   } finally {
@@ -8436,6 +8779,12 @@ async function artSyncRun() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && Date.now() - artSync.lastRun > 15 * 60000) artSyncSoon(1000);
 });
+
+// Browsers only let sound play after you've touched the page, so wake the
+// audio on the first tap or key press (a Stackmat solve isn't a tap).
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => {
+  if (typeof tmBeepCtx !== 'undefined' && tmBeepCtx && tmBeepCtx.state === 'suspended') tmBeepCtx.resume().catch(() => {});
+}, { capture: true, passive: true }));
 
 $('themeBtn').onclick = () => openThemePanel();
 applyTheme(currentTheme, false);
